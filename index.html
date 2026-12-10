@@ -121,6 +121,7 @@
     <button class="b" id="talk" hidden>🎤 Speak</button>
     <button class="b" id="again">↺ Hear it again</button>
     <button class="b" id="hint">Words shown</button>
+    <button class="b" id="tell" hidden>🔊 Tell me</button>
     <button class="b" id="skip">Skip</button>
   </div>
 </div>
@@ -204,7 +205,7 @@ function matchTokens(L, heardText) {
   }
   return ok;
 }
-let mode = 'listen', cueTarget = null, hintTimer = null, turnLine = null, prevT = 0, rec = null, listening = false, finalText = '', hint = 0, passTimer = null;
+let mode = 'listen', tellTarget = null, cueTarget = null, hintTimer = null, turnLine = null, prevT = 0, rec = null, listening = false, finalText = '', hint = 0, passTimer = null;
 const nailed = new Set();
 const HINTS = ['Words shown', 'First letters', 'From memory'];
 function mask(word, level) {
@@ -216,7 +217,7 @@ function paintTurn(ok) {
   const L = turnLine; if (!L) return 0;
   const wordOk = L.words.map(() => true);
   L.tokens.forEach((t, i) => { if (!ok[i]) wordOk[t.wi] = false; });
-  const quiz = mode === 'quiz', hn = quiz ? (L.hintN || 0) : 0;
+  const quiz = mode === 'quiz' && !L.told, hn = quiz ? (L.hintN || 0) : 0;
   L.spans.forEach((s, i) => {
     const w = L.words[i][0], hinted = quiz && !wordOk[i] && i < hn;
     s.classList.toggle('ok', wordOk[i]); s.classList.toggle('hinted', hinted);
@@ -235,7 +236,7 @@ function onHeard(text) {
   if (paintTurn(L.lastOk) >= need(L)) pass();
 }
 function pass() {
-  const L = turnLine; nailed.add(L); stopListening();
+  const L = turnLine; if (!L.told) nailed.add(L); stopListening();
   paintTurn(L.tokens.map(() => true));
   $('turnTitle').textContent = '✓ Nicely done';
   passTimer = setTimeout(() => { passTimer = null; closeTurn(); if (mode === 'quiz') audio.currentTime = L.stop; go(); }, 900);
@@ -243,8 +244,9 @@ function pass() {
 function beginTurn(L) {
   turnLine = L; finalText = ''; L.lastOk = L.tokens.map(() => false);
   document.body.classList.add('turn'); L.row.classList.add('turn'); $('turn').hidden = false;
-  const quiz = mode === 'quiz'; L.hintN = 0;
-  $('turnTitle').textContent = quiz ? 'Your line — say it from memory' : 'Your turn — say Mercutio’s line'; $('heard').textContent = 'Listening…';
+  const quiz = mode === 'quiz' && !L.told; L.hintN = 0;
+  $('tell').hidden = !quiz; $('hint').hidden = mode === 'quiz' && !quiz;
+  $('turnTitle').textContent = quiz ? 'Your line — say it from memory' : L.told ? 'Now you say it' : 'Your turn — say Mercutio’s line'; $('heard').textContent = 'Listening…';
   $('hint').textContent = quiz ? '💡 Hint' : HINTS[hint]; $('again').textContent = quiz ? '↺ Cue again' : '↺ Hear it again';
   clearTimeout(hintTimer);
   // drawn a blank for a while? offer the first three words
@@ -259,6 +261,7 @@ function closeTurn() {
   clearTimeout(passTimer); passTimer = null; clearTimeout(hintTimer); stopListening(); turnLine = null;
   document.body.classList.remove('turn'); L.row.classList.remove('turn'); $('turn').hidden = true;
   L.spans.forEach((s, i) => { s.classList.remove('ok', 'hinted'); s.textContent = L.words[i][0] + ' '; });
+  L.told = false;
 }
 function stopListening() {
   const was = listening; listening = false; document.body.classList.remove('listening');
@@ -303,17 +306,24 @@ function startListening() {
 $('talk').onclick = () => { if (!inClaude) stopListening(); startListening(); };
 $('skip').onclick = () => { const L = turnLine; closeTurn(); if (L && mode === 'quiz') audio.currentTime = L.stop; go(); };
 $('again').onclick = () => {
-  const L = turnLine; closeTurn();
-  if (mode === 'quiz') {  // replay the cue (the last line someone else spoke), never Mercutio's own line
+  const L = turnLine, told = L.told; closeTurn();
+  if (mode === 'quiz' && told) { tellTarget = L; audio.currentTime = L.start + 0.01; }  // hear his line once more
+  else if (mode === 'quiz') {  // replay the cue (the last line someone else spoke), never Mercutio's own line
     let i = lines.indexOf(L) - 1; while (i > 0 && lines[i].who === 'Mercutio') i--;
     cueTarget = L; audio.currentTime = lines[Math.max(i, 0)].start + 0.01;
   } else audio.currentTime = L.start + 0.01;
   go();
 };
-function giveHint() { const L = turnLine; if (!L) return; L.hintN = Math.min(L.words.length, (L.hintN || 0) + 3); paintTurn(L.lastOk); }
+function giveHint() {
+  const L = turnLine; if (!L) return;
+  L.hintN = Math.min(L.words.length, (L.hintN || 0) + 3); paintTurn(L.lastOk);
+  $('hint').textContent = L.hintN >= L.words.length ? 'All shown' : '💡 More hint';
+}
+// stuck: play Mercutio's recorded line with the words shown, then have him say it back
+$('tell').onclick = () => { const L = turnLine; if (!L) return; closeTurn(); tellTarget = L; audio.currentTime = L.start + 0.01; go(); };
 $('hint').onclick = () => { if (mode === 'quiz') return giveHint(); hint = (hint + 1) % 3; $('hint').textContent = HINTS[hint]; if (turnLine) paintTurn(turnLine.lastOk); };
 function setMode(m) {
-  closeTurn(); mode = m; cueTarget = null; nailed.clear();
+  closeTurn(); mode = m; cueTarget = null; tellTarget = null; nailed.clear();
   document.body.classList.toggle('quiz', m === 'quiz');
   $('mListen').classList.toggle('on', m === 'listen'); $('mPractice').classList.toggle('on', m === 'practice'); $('mQuiz').classList.toggle('on', m === 'quiz');
 }
@@ -327,7 +337,12 @@ function render() {
   const t = audio.currentTime;
   if (mode !== 'listen' && !turnLine && !audio.paused && t - prevT < 2) {
     if (mode === 'practice') for (const L of merc) if (prevT < L.stop && t >= L.stop) { audio.pause(); audio.currentTime = L.stop; prevT = L.stop; beginTurn(L); return; }
-    if (mode === 'quiz') for (const L of merc) if (prevT < L.qs && t >= L.qs) {
+    if (mode === 'quiz' && tellTarget) {
+      const L = tellTarget;
+      if (t < L.start - 0.5 || t > L.stop + 0.5) tellTarget = null;  // he went somewhere else
+      else { if (t >= L.stop) { tellTarget = null; L.told = true; audio.pause(); audio.currentTime = L.stop; prevT = L.stop; beginTurn(L); return; } prevT = t; }
+    }
+    if (mode === 'quiz' && !tellTarget) for (const L of merc) if (prevT < L.qs && t >= L.qs) {
       if (cueTarget && L !== cueTarget) { audio.currentTime = L.stop; prevT = L.stop - 0.25; return; }  // replaying a cue: skip his other lines
       cueTarget = null; audio.pause(); audio.currentTime = L.qs; prevT = L.qs; beginTurn(L); return;
     }
