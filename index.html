@@ -65,7 +65,7 @@
     padding: 8px 18px; border-bottom: 1px solid var(--line); }
   .seg { display: flex; background: var(--line); border-radius: 999px; padding: 3px; }
   .seg button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--dim);
-    padding: 7px 12px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+    padding: 7px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
   .seg button.on { background: var(--Mercutio); color: #15131c; font-weight: 600; }
 
   #turn { max-width: 720px; margin: 0 auto; }
@@ -82,6 +82,8 @@
   body.turn .ctl { display: none; }
   body.turn .row.active.turn .w, body.turn .row.active.turn .w.said { color: #7a748f; text-decoration: none; opacity: 1; }
   body.turn .row.active.turn .w.ok { color: #6fd3a0; }
+  body.turn .row.active.turn .w.hinted { color: var(--Mercutio); }
+  body.quiz .item.future .row.mer p { filter: blur(7px); }
 
   footer { flex: none; background: var(--panel); border-top: 1px solid var(--line);
     padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
@@ -102,7 +104,7 @@
   <h1>Mercutio's Death Scene<small>Romeo and Juliet · Act 3, Scene 1 · A public place in Verona</small></h1>
 </header>
 <nav class="bar">
-  <div class="seg" role="group" aria-label="Mode"><button id="mListen" class="on">Listen</button><button id="mPractice">Practice Mercutio</button></div>
+  <div class="seg" role="group" aria-label="Mode"><button id="mListen" class="on">Listen</button><button id="mPractice">Practice</button><button id="mQuiz">Quiz</button></div>
   <button class="toggle" id="mode" aria-pressed="false">Full script</button>
 </nav>
 <section id="now" aria-live="off">
@@ -186,6 +188,8 @@ const merc = lines.filter(l => l.who === 'Mercutio');
 lines.forEach((L, i) => {
   const nx = lines[i + 1];
   L.stop = Math.max(L.start + 0.1, Math.min(L.end + 0.2, nx ? nx.start - 0.04 : L.end + 0.2));
+  const pv = lines[i - 1]; L.qs = Math.max(pv ? pv.end : 0, L.start - 0.15);  // quiz stops here, before the line is spoken
+  if (L.who === 'Mercutio') L.row.classList.add('mer');
   L.tokens = [];
   L.words.forEach((w, wi) => norm(w[0]).split(' ').filter(Boolean).forEach(tk => L.tokens.push({tk, wi})));
 });
@@ -200,7 +204,7 @@ function matchTokens(L, heardText) {
   }
   return ok;
 }
-let practice = false, turnLine = null, prevT = 0, rec = null, listening = false, finalText = '', hint = 0, passTimer = null;
+let mode = 'listen', cueTarget = null, hintTimer = null, turnLine = null, prevT = 0, rec = null, listening = false, finalText = '', hint = 0, passTimer = null;
 const nailed = new Set();
 const HINTS = ['Words shown', 'First letters', 'From memory'];
 function mask(word, level) {
@@ -212,7 +216,12 @@ function paintTurn(ok) {
   const L = turnLine; if (!L) return 0;
   const wordOk = L.words.map(() => true);
   L.tokens.forEach((t, i) => { if (!ok[i]) wordOk[t.wi] = false; });
-  L.spans.forEach((s, i) => { s.classList.toggle('ok', wordOk[i]); s.textContent = (wordOk[i] ? L.words[i][0] : mask(L.words[i][0], hint)) + ' '; });
+  const quiz = mode === 'quiz', hn = quiz ? (L.hintN || 0) : 0;
+  L.spans.forEach((s, i) => {
+    const w = L.words[i][0], hinted = quiz && !wordOk[i] && i < hn;
+    s.classList.toggle('ok', wordOk[i]); s.classList.toggle('hinted', hinted);
+    s.textContent = (wordOk[i] || hinted ? w : mask(w, quiz ? 2 : hint)) + (hn && i === hn - 1 && hn < L.words.length && !wordOk[i + 1] ? ' … ' : ' ');
+  });
   const n = ok.filter(Boolean).length;
   $('count').textContent = n + ' / ' + ok.length + ' words';
   $('meter').style.width = (ok.length ? n / ok.length * 100 : 100) + '%';
@@ -229,12 +238,17 @@ function pass() {
   const L = turnLine; nailed.add(L); stopListening();
   paintTurn(L.tokens.map(() => true));
   $('turnTitle').textContent = '✓ Nicely done';
-  passTimer = setTimeout(() => { passTimer = null; closeTurn(); go(); }, 900);
+  passTimer = setTimeout(() => { passTimer = null; closeTurn(); if (mode === 'quiz') audio.currentTime = L.stop; go(); }, 900);
 }
 function beginTurn(L) {
   turnLine = L; finalText = ''; L.lastOk = L.tokens.map(() => false);
   document.body.classList.add('turn'); L.row.classList.add('turn'); $('turn').hidden = false;
-  $('turnTitle').textContent = 'Your turn — say Mercutio’s line'; $('heard').textContent = 'Listening…';
+  const quiz = mode === 'quiz'; L.hintN = 0;
+  $('turnTitle').textContent = quiz ? 'Your line — say it from memory' : 'Your turn — say Mercutio’s line'; $('heard').textContent = 'Listening…';
+  $('hint').textContent = quiz ? '💡 Hint' : HINTS[hint]; $('again').textContent = quiz ? '↺ Cue again' : '↺ Hear it again';
+  clearTimeout(hintTimer);
+  // drawn a blank for a while? offer the first three words
+  if (quiz) hintTimer = setTimeout(() => { if (turnLine === L && !L.hintN && !L.lastOk.some(Boolean)) giveHint(); }, 9000);
   $('skip').textContent = 'Skip'; $('talk').hidden = true;
   paintTurn(L.lastOk);
   requestAnimationFrame(() => L.el.scrollIntoView({block: 'center', behavior: 'smooth'}));
@@ -242,9 +256,9 @@ function beginTurn(L) {
 }
 function closeTurn() {
   const L = turnLine; if (!L) return;
-  clearTimeout(passTimer); passTimer = null; stopListening(); turnLine = null;
+  clearTimeout(passTimer); passTimer = null; clearTimeout(hintTimer); stopListening(); turnLine = null;
   document.body.classList.remove('turn'); L.row.classList.remove('turn'); $('turn').hidden = true;
-  L.spans.forEach((s, i) => { s.classList.remove('ok'); s.textContent = L.words[i][0] + ' '; });
+  L.spans.forEach((s, i) => { s.classList.remove('ok', 'hinted'); s.textContent = L.words[i][0] + ' '; });
 }
 function stopListening() {
   const was = listening; listening = false; document.body.classList.remove('listening');
@@ -287,30 +301,45 @@ function startListening() {
   } catch (e) { needTap(); }
 }
 $('talk').onclick = () => { if (!inClaude) stopListening(); startListening(); };
-$('skip').onclick = () => { closeTurn(); go(); };
-$('again').onclick = () => { const L = turnLine; closeTurn(); audio.currentTime = L.start + 0.01; go(); };
-$('hint').onclick = () => { hint = (hint + 1) % 3; $('hint').textContent = HINTS[hint]; if (turnLine) paintTurn(turnLine.lastOk); };
-function setPractice(on) {
-  practice = on; $('mListen').classList.toggle('on', !on); $('mPractice').classList.toggle('on', on);
-  if (!on) closeTurn();
+$('skip').onclick = () => { const L = turnLine; closeTurn(); if (L && mode === 'quiz') audio.currentTime = L.stop; go(); };
+$('again').onclick = () => {
+  const L = turnLine; closeTurn();
+  if (mode === 'quiz') {  // replay the cue (the last line someone else spoke), never Mercutio's own line
+    let i = lines.indexOf(L) - 1; while (i > 0 && lines[i].who === 'Mercutio') i--;
+    cueTarget = L; audio.currentTime = lines[Math.max(i, 0)].start + 0.01;
+  } else audio.currentTime = L.start + 0.01;
+  go();
+};
+function giveHint() { const L = turnLine; if (!L) return; L.hintN = Math.min(L.words.length, (L.hintN || 0) + 3); paintTurn(L.lastOk); }
+$('hint').onclick = () => { if (mode === 'quiz') return giveHint(); hint = (hint + 1) % 3; $('hint').textContent = HINTS[hint]; if (turnLine) paintTurn(turnLine.lastOk); };
+function setMode(m) {
+  closeTurn(); mode = m; cueTarget = null; nailed.clear();
+  document.body.classList.toggle('quiz', m === 'quiz');
+  $('mListen').classList.toggle('on', m === 'listen'); $('mPractice').classList.toggle('on', m === 'practice'); $('mQuiz').classList.toggle('on', m === 'quiz');
 }
-$('mListen').onclick = () => setPractice(false);
-$('mPractice').onclick = () => setPractice(true);
-audio.addEventListener('ended', () => { if (practice) { $('name').textContent = 'Bravo!'; $('nowLabel').textContent = nailed.size + ' of ' + merc.length + ' Mercutio lines spoken'; } });
+$('mListen').onclick = () => setMode('listen');
+$('mPractice').onclick = () => setMode('practice');
+$('mQuiz').onclick = () => setMode('quiz');
+audio.addEventListener('ended', () => { if (mode !== 'listen') { $('name').textContent = 'Bravo!'; $('nowLabel').textContent = nailed.size + ' of ' + merc.length + (mode === 'quiz' ? ' lines from memory' : ' Mercutio lines spoken'); } });
 
 let activeIdx = -2;
 function render() {
   const t = audio.currentTime;
-  if (practice && !turnLine && !audio.paused && t - prevT < 2) {
-    for (const L of merc) if (prevT < L.stop && t >= L.stop) { audio.pause(); audio.currentTime = L.stop; prevT = L.stop; beginTurn(L); return; }
+  if (mode !== 'listen' && !turnLine && !audio.paused && t - prevT < 2) {
+    if (mode === 'practice') for (const L of merc) if (prevT < L.stop && t >= L.stop) { audio.pause(); audio.currentTime = L.stop; prevT = L.stop; beginTurn(L); return; }
+    if (mode === 'quiz') for (const L of merc) if (prevT < L.qs && t >= L.qs) {
+      if (cueTarget && L !== cueTarget) { audio.currentTime = L.stop; prevT = L.stop - 0.25; return; }  // replaying a cue: skip his other lines
+      cueTarget = null; audio.pause(); audio.currentTime = L.qs; prevT = L.qs; beginTurn(L); return;
+    }
   }
   prevT = t;
   let idx = -1;
   if (started) for (let i = 0; i < lines.length; i++) if (t >= lines[i].start) idx = i;
+  if (turnLine) idx = lines.indexOf(turnLine);
   const L = lines[idx];
   ITEMS.forEach(it => { if (!it.el) return;
     const at = it.type === 'line' ? it.start : it.showAt;
-    it.el.classList.toggle('future', t < at || (t === 0 && at === 0 && audio.paused && !started));
+    it.el.classList.toggle('future', it !== turnLine && (t < at || (t === 0 && at === 0 && audio.paused && !started)));
   });
   if (idx !== activeIdx) {
     lines.forEach((l, i) => { l.row.classList.toggle('active', i === idx); l.row.classList.toggle('past', i < idx); });
@@ -329,7 +358,7 @@ function render() {
 }
 let started = false, seeking = false, raf;
 const loop = () => { render(); raf = requestAnimationFrame(loop); };
-audio.addEventListener('play', () => { if (turnLine) closeTurn(); prevT = audio.currentTime; $('nowLabel').textContent = 'Now speaking'; started = true; document.body.classList.add('playing'); $('play').textContent = '❚❚'; $('play').setAttribute('aria-label', 'Pause'); cancelAnimationFrame(raf); loop(); });
+audio.addEventListener('play', () => { if (turnLine) closeTurn(); prevT = audio.currentTime - (mode === 'quiz' ? 0.25 : 0); $('nowLabel').textContent = 'Now speaking'; started = true; document.body.classList.add('playing'); $('play').textContent = '❚❚'; $('play').setAttribute('aria-label', 'Pause'); cancelAnimationFrame(raf); loop(); });
 audio.addEventListener('pause', () => { document.body.classList.remove('playing'); $('play').textContent = '▶'; $('play').setAttribute('aria-label', 'Play'); cancelAnimationFrame(raf); render(); });
 audio.addEventListener('seeked', render);
 audio.addEventListener('loadedmetadata', () => { $('dur').textContent = fmt(audio.duration); });
